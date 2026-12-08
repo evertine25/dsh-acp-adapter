@@ -9,17 +9,22 @@ import { readAccountCli } from './cli.ts'
 import { readAntigravityAccount } from './antigravity.ts'
 import { hasAccountFields } from './fields.ts'
 
+import { quotaCache } from './cache.ts'
+
+const REFRESH_INTERVAL_MS = 60_000
 const EMPTY = { checkedAt: null, plan: null, credits: null, windows: [] } as const
 const UNSUPPORTED: AcpAccountUsageView = { ...EMPTY, provider: null, status: 'unsupported' }
 
 interface AccountEntry {
   key: string
-  value?: AcpAccountUsageView
+  value?: AcpAccountUsageView | undefined
+  attemptedAt?: number
+  cache: ReturnType<typeof quotaCache>
   pending?: Promise<AcpAccountUsageView>
   stop: AbortController
 }
 
-/** One Host owner; account evidence stays in memory and is invalidated with its profile. */
+/** One Host owner for profile-scoped account snapshots and refreshes. */
 export class AccountUsageService {
   private readonly entries = new Map<string, AccountEntry>()
   private closed = false
@@ -31,7 +36,7 @@ export class AccountUsageService {
     private readonly generations?: () => Readonly<Record<string, string>>,
   ) {}
 
-  async read(id: string, refresh: boolean): Promise<AcpAccountUsageView> {
+  async read(id: string, refresh?: boolean): Promise<AcpAccountUsageView> {
     const profiles = this.profiles()
     const generations = this.generations?.()
     const key = (agent: string, profile: AcpAgentConfig, versions = generations) =>
@@ -40,6 +45,7 @@ export class AccountUsageService {
       const config = profiles.get(other)
       if (!config || key(other, config) !== entry.key) {
         entry.stop.abort()
+        entry.cache?.clear()
         this.entries.delete(other)
       }
     }
@@ -53,22 +59,29 @@ export class AccountUsageService {
       return { ...UNSUPPORTED, provider }
     let entry = this.entries.get(id)
     if (!entry) {
-      entry = { key: key(id, profile), stop: new AbortController() }
+      const cache = quotaCache(id, profile, provider)
+      entry = { key: key(id, profile), stop: new AbortController(), cache, value: cache?.load() }
       this.entries.set(id, entry)
     }
+    const snapshot = entry.value ?? { ...EMPTY, status: 'available' as const, provider }
+    const age = Date.now() - (entry.attemptedAt ?? snapshot.checkedAt ?? 0)
+    const refreshAfterMs = Math.min(REFRESH_INTERVAL_MS, Math.max(0, REFRESH_INTERVAL_MS - age))
+    // false reads the snapshot, omitted queries on expiry, true requests a fresh value.
+    if (refresh === false || (refresh === undefined && refreshAfterMs > 0)) return { ...snapshot, refreshAfterMs }
     if (entry.pending) return await entry.pending
-    if (!refresh) {
-      if (entry.value && Date.now() - (entry.value.checkedAt ?? 0) < 60_000) return entry.value
-      if (provider === 'antigravity') return entry.value ?? { ...EMPTY, status: 'available', provider }
-    }
     const settled = entry
     const operation = this.query(profile, provider, entry.stop.signal)
       .then((value) => {
         const current = this.profiles().get(id)
         if (settled.stop.signal.aborted || !current || key(id, current, this.generations?.()) !== settled.key)
           return UNSUPPORTED
+        settled.attemptedAt = Date.now()
+        if (value.status === 'ready') settled.cache?.save(value)
+        if (value.status === 'signin-required') settled.cache?.clear()
+        if (value.status === 'unavailable' && settled.value && hasAccountFields(settled.value))
+          value = { ...settled.value, status: 'unavailable' }
         settled.value = value
-        return value
+        return { ...value, refreshAfterMs: REFRESH_INTERVAL_MS }
       })
       .finally(() => {
         this.inFlight.delete(operation)

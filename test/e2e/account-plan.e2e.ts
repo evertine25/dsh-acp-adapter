@@ -83,7 +83,9 @@ it('keeps plan panels scoped to each composer across edits, Agent switches and h
     await mainPanel.getByText('Beta team', { exact: true }).waitFor()
     expect(await mainPanel.getByText('24,226.05', { exact: true }).count()).toBe(1)
     expect(await mainPanel.getByRole('progressbar', { name: '5-hour', exact: true }).getAttribute('value')).toBe('72')
-    expect(await mainPanel.getByRole('button', { name: 'Refresh account information', exact: true }).count()).toBe(0)
+    const refresh = mainPanel.getByRole('button', { name: 'Refresh account information', exact: true })
+    await refresh.click()
+    await vi.waitFor(() => expect(calls.slice(-2)).toEqual(['beta', 'beta']))
     const assertButtonAnchor = async () => {
       const button = required(await trigger.boundingBox())
       const panel = required(await mainPanel.boundingBox())

@@ -1,7 +1,9 @@
 import { PassThrough } from 'node:stream'
-import { lstat } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { lstat, mkdtemp, rm } from 'node:fs/promises'
 import { request } from 'node:http'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AcpAgentConfig } from '../../../src/contract/agent-config.ts'
 import { accountUsageProvider } from '../../../src/contract/account-usage.ts'
 import { codexFields, devinPlan } from '../../../src/remote/account/fields.ts'
@@ -39,6 +41,36 @@ function pipes(output = new PassThrough(), stdin = new PassThrough()) {
 }
 
 describe('Agent account reads', () => {
+  beforeEach(() => {
+    vi.stubEnv('DSH_PROFILE_DIR', '')
+  })
+  afterEach(() => {
+    vi.unstubAllEnvs()
+  })
+
+  it('restores a successful snapshot and ignores it after a profile change', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'acp-quota-test-'))
+    vi.stubEnv('DSH_PROFILE_DIR', root)
+    const profiles = new Map([['id', devin]])
+    try {
+      const p = pipes()
+      const first = service(profiles, { spawn: () => p })
+      const reading = first.read('id', true)
+      p.stdout.end('Plan: Team')
+      const saved = await reading
+      await first.close()
+      const spawn = vi.fn()
+      const second = service(profiles, { spawn })
+      expect(await second.read('id')).toMatchObject({ plan: 'Team', checkedAt: saved.checkedAt })
+      expect(spawn).not.toHaveBeenCalled()
+      profiles.set('id', { ...devin, env: { XDG_DATA_HOME: '/changed' } })
+      expect(await second.read('id', false)).toMatchObject({ status: 'available', checkedAt: null })
+      await second.close()
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   it('accepts explicit local CLI launches and declines unsupported contexts', async () => {
     const codex = { ...devin, runtime: 'codex' as const, command: 'codex-acp', args: [] }
     expect(accountUsageProvider('custom', codex)).toBe('codex')
@@ -89,10 +121,19 @@ describe('Agent account reads', () => {
     const profile = { ...agy, command: 'agy.exe' }
     const reader = service(new Map([['agy', profile]]), { spawn }, 'win32')
     const result = reader.read('agy', true)
-    p.stdout.end(JSON.stringify({ status: 'SUCCESS', command: { name: 'usage', data: { groups: [
-      { name: 'Gemini', buckets: [{ window: 'weekly', remaining_fraction: 0.0027 }] },
-    ] } } }))
-    expect(await result).toMatchObject({ status: 'ready', windows: [{ bucketName: 'Gemini', minutes: 10080, remainingPercent: 0.27 }] })
+    p.stdout.end(
+      JSON.stringify({
+        status: 'SUCCESS',
+        command: {
+          name: 'usage',
+          data: { groups: [{ name: 'Gemini', buckets: [{ window: 'weekly', remaining_fraction: 0.0027 }] }] },
+        },
+      }),
+    )
+    expect(await result).toMatchObject({
+      status: 'ready',
+      windows: [{ bucketName: 'Gemini', minutes: 10080, remainingPercent: 0.27 }],
+    })
     expect(spawn.mock.calls[0]?.[0].argv).toEqual(['agy.exe', 'usage', '--json'])
     await reader.close()
   })
@@ -126,7 +167,7 @@ describe('Agent account reads', () => {
       p.stdout.write(JSON.stringify({ id: msg.id, result }) + '\n')
     })
     const spawn = vi.fn((_spec: AcpSubprocessSpawnSpec) => p)
-    const result = await service(new Map([['x', codex]]), { spawn }).read('x', false)
+    const result = await service(new Map([['x', codex]]), { spawn }).read('x')
     expect(spawn.mock.calls[0]?.[0]).toMatchObject({
       argv: ['/opt/bin/codex-acp', 'cli', 'app-server'],
       env: codex.env,
@@ -134,6 +175,7 @@ describe('Agent account reads', () => {
     expect(calls).toEqual(['initialize', 'initialized', 'account/read', 'account/rateLimits/read'])
     expect(result).toEqual({
       status: 'ready',
+      refreshAfterMs: 60_000,
       checkedAt: expect.any(Number),
       provider: 'codex',
       plan: 'pro',
@@ -227,24 +269,25 @@ describe('Agent account reads', () => {
     })
   })
 
-  it('coalesces reads and drops previous evidence on refresh, profile replacement or removal', async () => {
+  it('coalesces reads, keeps the last success on failure and invalidates replaced profiles', async () => {
     const profiles = new Map([['id', devin]])
     const first = pipes(),
       next = pipes(),
       changed = pipes()
     const spawn = vi.fn().mockReturnValueOnce(first).mockReturnValueOnce(next).mockReturnValueOnce(changed)
     const reader = service(profiles, { spawn })
-    const one = reader.read('id', false),
+    expect((await reader.read('id', false)).status).toBe('available')
+    const one = reader.read('id'),
       two = reader.read('id', true)
     first.stdout.end('Email: hidden@example.test\nTier: 1\nPlan: Enterprise\n')
     expect(await one).toEqual(await two)
-    expect((await reader.read('id', false)).plan).toBe('Enterprise')
+    expect((await reader.read('id')).plan).toBe('Enterprise')
     expect(spawn).toHaveBeenCalledTimes(1)
     const refresh = reader.read('id', true)
     next.stdout.end('Logged in (cached)')
-    expect(await refresh).toMatchObject({ status: 'unavailable', plan: null })
+    expect(await refresh).toMatchObject({ status: 'unavailable', plan: 'Enterprise' })
     profiles.set('id', { ...devin, env: { XDG_DATA_HOME: '/another' } })
-    const again = reader.read('id', false)
+    const again = reader.read('id')
     profiles.delete('id')
     changed.stdout.end('Plan: old')
     expect((await again).status).toBe('unsupported')
@@ -326,6 +369,7 @@ describe('Agent account reads', () => {
       await report({ plan_tier: 'Pro' })
       expect(await reading).toEqual({
         status: 'ready',
+        refreshAfterMs: 60_000,
         provider: 'antigravity',
         checkedAt: expect.any(Number),
         plan: 'Pro',

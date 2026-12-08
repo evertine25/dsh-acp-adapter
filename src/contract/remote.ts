@@ -28,6 +28,7 @@ export interface AcpAccountWindow {
 }
 
 export interface AcpAccountUsageView {
+  readonly refreshAfterMs?: number
   readonly status: 'ready' | 'available' | 'unavailable' | 'unsupported' | 'signin-required'
   readonly provider: AcpAccountProvider | null
   readonly checkedAt: number | null

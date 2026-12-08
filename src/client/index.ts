@@ -218,7 +218,8 @@ async function registerUi(ctx: ClientContext): Promise<void> {
   const jsonStringWrapping = createAcpJsonStringWrapping()
   const panelWire: AcpSectionWire = {
     accountUsage: async (id, refresh) => {
-      const result = await acpRemote.accountUsage(id, refresh)
+      const result =
+        refresh === undefined ? await acpRemote.accountUsage(id) : await acpRemote.accountUsage(id, refresh)
       if (!result.ok) throw new Error('Account information unavailable')
       return result.value
     },

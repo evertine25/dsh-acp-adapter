@@ -65,7 +65,7 @@ export function AccountUsageRow({
   t,
 }: {
   id: string
-  read?: ((id: string, refresh: boolean) => Promise<AcpAccountUsageView>) | undefined
+  read?: ((id: string, refresh?: boolean) => Promise<AcpAccountUsageView>) | undefined
   links?: ReturnType<typeof accountUsageLinks>
   expanded?: boolean
   t: AcpTranslate
@@ -77,27 +77,50 @@ export function AccountUsageRow({
   useEffect(() => {
     if (!read) return
     let active = true
-    setBusy(true)
-    setFailed(false)
-    void read(id, expanded || request !== 0).then(
-      (value) => {
+    let running = false
+    let timer: ReturnType<typeof setTimeout>
+    const update = async (manual = false) => {
+      if (!active || running || (!manual && document.hidden)) return
+      clearTimeout(timer)
+      running = true
+      setBusy(true)
+      let snapshot: AcpAccountUsageView | undefined
+      let delay: number | undefined
+      try {
+        snapshot = await read(id, false)
+        if (!active) return
+        setView(snapshot)
+        setFailed(false)
+        const shouldQuery = manual || snapshot.refreshAfterMs === 0
+        const value =
+          shouldQuery && snapshot.status !== 'unsupported' ? await read(id, manual ? true : undefined) : snapshot
+        delay = value.refreshAfterMs
+        if (active) setView(value)
+      } catch {
         if (active) {
-          setView(value)
-          setBusy(false)
-        }
-      },
-      () => {
-        if (active) {
-          setView(null)
           setFailed(true)
-          setBusy(false)
+          setView(snapshot ?? null)
         }
-      },
-    )
+        delay = 60000
+      } finally {
+        running = false
+        if (active) {
+          setBusy(false)
+          if (delay !== undefined) timer = setTimeout(() => void update(), Math.max(1000, delay))
+        }
+      }
+    }
+    const visible = () => {
+      if (!document.hidden) void update()
+    }
+    document.addEventListener('visibilitychange', visible)
+    void update(request !== 0)
     return () => {
       active = false
+      clearTimeout(timer)
+      document.removeEventListener('visibilitychange', visible)
     }
-  }, [id, read, expanded, request])
+  }, [id, read, request])
 
   const websites = links?.map(({ url, site }) =>
     h(
@@ -161,26 +184,24 @@ export function AccountUsageRow({
       : unavailable
         ? h('span', { role: 'status' }, t('accountUnavailable'))
         : null,
-    view?.provider === 'antigravity' && view.status === 'ready' && view.checkedAt !== null
+    view && (usage?.plan || usage?.credits || usage?.windows.length) && view.checkedAt !== null
       ? h(
           'time',
           { dateTime: new Date(view.checkedAt).toISOString(), className: css.hint },
           t('accountAsOf', { time: localTime(view.checkedAt, locale) }),
         )
       : null,
-    !expanded
-      ? h(
-          Button,
-          {
-            variant: 'ghost',
-            size: 'sm',
-            disabled: busy,
-            onClick: () => setRequest((previous) => previous + 1),
-            'aria-label': t(view?.status === 'available' ? 'accountCheck' : 'accountRefresh'),
-          },
-          t(busy ? 'accountReading' : view?.status === 'available' ? 'accountCheck' : 'accountRefresh'),
-        )
-      : null,
+    h(
+      Button,
+      {
+        variant: 'ghost',
+        size: 'sm',
+        disabled: busy,
+        onClick: () => setRequest((previous) => previous + 1),
+        'aria-label': t(view?.status === 'available' ? 'accountCheck' : 'accountRefresh'),
+      },
+      t(busy ? 'accountReading' : view?.status === 'available' ? 'accountCheck' : 'accountRefresh'),
+    ),
     websites,
   )
 }

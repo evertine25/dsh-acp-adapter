@@ -716,7 +716,7 @@ export class AcpRemoteService extends TypertRemoteService {
     }
     requireSettingsAccess()
     if (!ACP_AGENT_ID_PATTERN.test(agentId)) throw badRequest('Invalid ACP Agent ID')
-    const result = await this.accounts.read(agentId, refresh === true)
+    const result = await this.accounts.read(agentId, refresh)
     requireSettingsAccess()
     return result
   }
