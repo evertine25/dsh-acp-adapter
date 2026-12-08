@@ -71,7 +71,7 @@ describe('Agent account reads', () => {
     )
     expect((await remote.read('custom', true)).status).toBe('unsupported')
     const spawnTerminal = vi.fn()
-    for (const platform of ['win32', 'linux', 'darwin']) {
+    for (const platform of ['linux', 'darwin']) {
       const terminal = platform === 'darwin' ? {} : { spawnTerminal }
       const profile = { ...agy, command: 'agy' }
       expect(await service(new Map([['custom', profile]]), terminal, platform).read('custom', true)).toMatchObject({
@@ -81,6 +81,20 @@ describe('Agent account reads', () => {
       })
     }
     expect(spawnTerminal).not.toHaveBeenCalled()
+  })
+
+  it('reads grouped quota using the configured Windows executable', async () => {
+    const p = pipes()
+    const spawn = vi.fn((_spec: AcpSubprocessSpawnSpec) => p)
+    const profile = { ...agy, command: 'agy.exe' }
+    const reader = service(new Map([['agy', profile]]), { spawn }, 'win32')
+    const result = reader.read('agy', true)
+    p.stdout.end(JSON.stringify({ status: 'SUCCESS', command: { name: 'usage', data: { groups: [
+      { name: 'Gemini', buckets: [{ window: 'weekly', remaining_fraction: 0.0027 }] },
+    ] } } }))
+    expect(await result).toMatchObject({ status: 'ready', windows: [{ bucketName: 'Gemini', minutes: 10080, remainingPercent: 0.27 }] })
+    expect(spawn.mock.calls[0]?.[0].argv).toEqual(['agy.exe', 'usage', '--json'])
+    await reader.close()
   })
 
   it('opens only read-only Codex RPCs on the configured wrapper, returning no account identifiers', async () => {

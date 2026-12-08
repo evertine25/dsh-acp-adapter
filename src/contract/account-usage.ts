@@ -45,7 +45,7 @@ export function accountUsageProvider(
   }
   if (
     (runtime === undefined || runtime === 'antigravity') &&
-    file === 'agy' &&
+    (file === 'agy' || ((platform === undefined || platform === 'win32') && file === 'agy.exe')) &&
     config.args[0] === 'acp' &&
     (config.args.length === 1 || (config.args.length === 2 && config.args[1] === '--stdio'))
   )

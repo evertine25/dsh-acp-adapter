@@ -105,6 +105,34 @@ export function agyFields(payload: unknown): AccountFields {
   return { plan: label(snapshot.plan_tier), credits: null, windows }
 }
 
+export function agyUsageFields(payload: unknown): AccountFields {
+  const result = record(payload)
+  const command = record(result.command)
+  const groups = record(command.data).groups
+  const windows: AcpAccountWindow[] = []
+  if (result.status === 'SUCCESS' && command.name === 'usage' && Array.isArray(groups)) {
+    for (const rawGroup of groups) {
+      const group = record(rawGroup)
+      if (!Array.isArray(group.buckets)) continue
+      for (const rawBucket of group.buckets) {
+        const bucket = record(rawBucket)
+        if (!percent(bucket.remaining_fraction, 1)) continue
+        const reset = typeof bucket.reset_time === 'string' ? Date.parse(bucket.reset_time) : NaN
+        windows.push({
+          key: 'quota:' + (windows.length + 1),
+          bucketName: label(group.name) ?? label(bucket.name) ?? label(bucket.id),
+          minutes: bucket.window === 'weekly' ? 10080 : bucket.window === 'daily' ? 1440 : null,
+          remainingPercent: Math.round(bucket.remaining_fraction * 10000) / 100,
+          resetsAt: Number.isFinite(reset) ? reset : null,
+        })
+        if (windows.length === 32) break
+      }
+      if (windows.length === 32) break
+    }
+  }
+  return { plan: null, credits: null, windows }
+}
+
 export function hasAccountFields(fields: AccountFields): boolean {
   return fields.plan !== null || fields.credits !== null || fields.windows.length > 0
 }

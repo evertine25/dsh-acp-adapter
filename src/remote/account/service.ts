@@ -49,7 +49,7 @@ export class AccountUsageService {
     if (!provider) return UNSUPPORTED
     if (!this.subprocess.ok || this.subprocess.seam.localExecution !== true) return { ...UNSUPPORTED, provider }
     const seam = this.subprocess.seam
-    if (provider === 'antigravity' && (this.platform !== 'darwin' || !seam.spawnTerminal))
+    if (provider === 'antigravity' && this.platform !== 'win32' && (this.platform !== 'darwin' || !seam.spawnTerminal))
       return { ...UNSUPPORTED, provider }
     let entry = this.entries.get(id)
     if (!entry) {
@@ -96,7 +96,7 @@ export class AccountUsageService {
     const signal = AbortSignal.any([lifetime, AbortSignal.timeout(provider === 'antigravity' ? 25_000 : 10_000)])
     try {
       const fields =
-        provider === 'antigravity'
+        provider === 'antigravity' && this.platform === 'darwin'
           ? await readAntigravityAccount(this.subprocess.seam, profile, signal)
           : await readAccountCli(this.subprocess.seam, profile, provider, signal)
       lifetime.throwIfAborted()

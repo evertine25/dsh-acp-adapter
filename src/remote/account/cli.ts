@@ -3,7 +3,7 @@ import type { Readable, Writable } from 'node:stream'
 import type { AcpAgentConfig } from '../../contract/agent-config.ts'
 import type { SubprocessSeam } from '../../runtime/process/subprocess.ts'
 import { stopSubprocess } from '../../runtime/process/cleanup.ts'
-import { codexFields, devinPlan, record, type AccountFields } from './fields.ts'
+import { agyUsageFields, codexFields, devinPlan, record, type AccountFields } from './fields.ts'
 
 const MAX_OUTPUT_BYTES = 512 * 1024
 
@@ -50,10 +50,14 @@ async function codexAccount(stdin: Writable, stdout: Readable): Promise<AccountF
 export async function readAccountCli(
   seam: SubprocessSeam,
   profile: AcpAgentConfig,
-  provider: 'codex' | 'devin',
+  provider: 'codex' | 'devin' | 'antigravity',
   signal: AbortSignal,
 ): Promise<AccountFields> {
-  const args = provider === 'codex' ? ['cli', 'app-server'] : ['auth', 'status', '--process-model', 'in-process']
+  const args = {
+    codex: ['cli', 'app-server'],
+    devin: ['auth', 'status', '--process-model', 'in-process'],
+    antigravity: ['usage', '--json'],
+  }[provider]
   const handle = seam.spawn({ argv: [profile.command, ...args], env: profile.env, cwd: tmpdir(), graceMs: 300, signal })
   const done = handle.done.catch(() => null)
   const { stdin, stdout } = handle
@@ -73,8 +77,8 @@ export async function readAccountCli(
     stdin.end()
     let output = ''
     for await (const line of lines(stdout)) output += line + '\n'
-    if ((await Promise.race([done, stopped.promise]))?.exitCode !== 0) throw new Error('Devin account unavailable')
-    return devinPlan(output)
+    if ((await Promise.race([done, stopped.promise]))?.exitCode !== 0) throw new Error('Account command unavailable')
+    return provider === 'antigravity' ? agyUsageFields(JSON.parse(output)) : devinPlan(output)
   } finally {
     signal.removeEventListener('abort', interrupt)
     await stopSubprocess(handle, { eofGraceMs: 100, exitWaitMs: 1200 })
