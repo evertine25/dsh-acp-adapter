@@ -1,0 +1,498 @@
+diff --git a/lib/client.js b/lib/client.js
+--- a/lib/client.js
++++ b/lib/client.js
+@@ -6614,7 +6614,7 @@
+ 				if (binary && /[\\/]/.test(binary) && !absolutePath(binary, platform)) return void 0;
+ 				return "codex";
+ 			}
+-			if ((runtime === void 0 || runtime === "antigravity") && file === "agy" && config.args[0] === "acp" && (config.args.length === 1 || config.args.length === 2 && config.args[1] === "--stdio")) return "antigravity";
++			if ((runtime === void 0 || runtime === "antigravity") && (file === "agy" || (platform === "win32" || platform === void 0) && file === "agy.exe") && config.args[0] === "acp" && (config.args.length === 1 || config.args.length === 2 && config.args[1] === "--stdio")) return "antigravity";
+ 		}
+ 		const codeBuddySites = {
+ 			cn: {
+@@ -6830,27 +6830,56 @@
+ 			(0, react.useEffect)(() => {
+ 				if (!read) return;
+ 				let active = true;
+-				setBusy(true);
+-				setFailed(false);
+-				read(id, expanded || request !== 0).then((value) => {
+-					if (active) {
+-						setView(value);
+-						setBusy(false);
++				let timer;
++				let running = false;
++				const update = async (initial = false) => {
++					if (!active || running) return;
++					clearTimeout(timer);
++					if (!initial && document.hidden) return;
++					running = true;
++					setBusy(true);
++					let delay;
++					let snapshot;
++					try {
++						snapshot = await read(id, false);
++						if (!active) return;
++						setView(snapshot);
++						setFailed(false);
++						let value = snapshot;
++						const manual = initial && request !== 0;
++						if (snapshot.status !== "unsupported" && (manual || (!document.hidden && snapshot.refreshAfterMs === 0))) {
++							value = await read(id, manual ? true : undefined);
++						}
++						delay = value.refreshAfterMs;
++						if (active) {
++							setView(value);
++							setFailed(false);
++						}
++					} catch {
++						if (active) {
++							setFailed(true);
++							setView(snapshot ?? null);
++							delay = 60000;
++						}
++					} finally {
++						running = false;
++						if (active) {
++							setBusy(false);
++							if (delay !== undefined) timer = setTimeout(update, Math.max(1000, delay));
++						}
+ 					}
+-				}, () => {
+-					if (active) {
+-						setView(null);
+-						setFailed(true);
+-						setBusy(false);
+-					}
+-				});
++				};
++				const visible = () => { if (!document.hidden) void update(); };
++				document.addEventListener("visibilitychange", visible);
++				void update(true);
+ 				return () => {
+ 					active = false;
++					clearTimeout(timer);
++					document.removeEventListener("visibilitychange", visible);
+ 				};
+ 			}, [
+ 				id,
+ 				read,
+-				expanded,
+ 				request
+ 			]);
+ 			const websites = links?.map(({ url, site }) => (0, react.createElement)("a", {
+@@ -6878,16 +6907,16 @@
+ 				value,
+ 				"aria-label": label,
+ 				"aria-valuetext": remaining
+-			}), reset ? (0, react.createElement)("span", { className: AcpSection_module_css_default.hint }, reset) : null))) : null, view?.status === "signin-required" ? (0, react.createElement)("span", { role: "status" }, t("accountSignIn")) : unavailable ? (0, react.createElement)("span", { role: "status" }, t("accountUnavailable")) : null, view?.provider === "antigravity" && view.status === "ready" && view.checkedAt !== null ? (0, react.createElement)("time", {
++			}), reset ? (0, react.createElement)("span", { className: AcpSection_module_css_default.hint }, reset) : null))) : null, view?.status === "signin-required" ? (0, react.createElement)("span", { role: "status" }, t("accountSignIn")) : unavailable ? (0, react.createElement)("span", { role: "status" }, t("accountUnavailable")) : null, (usage?.plan || usage?.credits || usage?.windows.length > 0) && view.checkedAt !== null ? (0, react.createElement)("time", {
+ 				dateTime: new Date(view.checkedAt).toISOString(),
+ 				className: AcpSection_module_css_default.hint
+-			}, t("accountAsOf", { time: localTime(view.checkedAt, locale) })) : null, !expanded ? (0, react.createElement)(_deepseek_ai_dsh_client_ui_primitives.Button, {
++			}, t("accountAsOf", { time: localTime(view.checkedAt, locale) })) : null, (0, react.createElement)(_deepseek_ai_dsh_client_ui_primitives.Button, {
+ 				variant: "ghost",
+ 				size: "sm",
+ 				disabled: busy,
+ 				onClick: () => setRequest((previous) => previous + 1),
+ 				"aria-label": t(view?.status === "available" ? "accountCheck" : "accountRefresh")
+-			}, t(busy ? "accountReading" : view?.status === "available" ? "accountCheck" : "accountRefresh")) : null, websites);
++			}, t(busy ? "accountReading" : view?.status === "available" ? "accountCheck" : "accountRefresh")), websites);
+ 		}
+ 		//#endregion
+ 		//#region \0dsh-css:/Users/runner/work/dsh-acp-adapter/dsh-acp-adapter/src/client/ui/AccountPlanControl.module.css.mjs
+@@ -14696,6 +14725,7 @@
+ 				zod.z.literal("devin"),
+ 				zod.z.literal("antigravity")
+ 			]).readonly(),
++			"refreshAfterMs": zod.z.number().optional(),
+ 			"checkedAt": zod.z.union([zod.z.literal(null), zod.z.number()]).readonly(),
+ 			"plan": zod.z.union([zod.z.literal(null), zod.z.string()]).readonly(),
+ 			"credits": zod.z.union([
+@@ -16282,6 +16312,7 @@
+ 										"signin-required"
+ 									]
+ 								},
++								"refreshAfterMs": { "type": "number" },
+ 								"provider": { "oneOf": [{
+ 									"type": "null",
+ 									"const": null
+@@ -20061,7 +20092,7 @@
+ 			const jsonStringWrapping = createAcpJsonStringWrapping();
+ 			const panelWire = {
+ 				accountUsage: async (id, refresh) => {
+-					const result = await acpRemote.accountUsage(id, refresh);
++					const result = refresh === undefined ? await acpRemote.accountUsage(id) : await acpRemote.accountUsage(id, refresh);
+ 					if (!result.ok) throw new Error("Account information unavailable");
+ 					return result.value;
+ 				},
+diff --git a/lib/contract/account-usage.js b/lib/contract/account-usage.js
+--- a/lib/contract/account-usage.js
++++ b/lib/contract/account-usage.js
+@@ -37,7 +37,7 @@
+         return 'codex';
+     }
+     if ((runtime === undefined || runtime === 'antigravity') &&
+-        file === 'agy' &&
++        (file === 'agy' || ((platform === 'win32' || platform === undefined) && file === 'agy.exe')) &&
+         config.args[0] === 'acp' &&
+         (config.args.length === 1 || (config.args.length === 2 && config.args[1] === '--stdio')))
+         return 'antigravity';
+diff --git a/lib/remote/account/cache.js b/lib/remote/account/cache.js
+new file mode 100644
+--- /dev/null
++++ b/lib/remote/account/cache.js
+@@ -0,0 +1,56 @@
++import { createHash, randomUUID } from 'node:crypto';
++import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
++import { dirname, join } from 'node:path';
++import { acpProbeConfigKey } from '../../contract/agent-config.js';
++
++const digest = value => createHash('sha256').update(value).digest('hex');
++
++export function quotaCache(id, profile, provider) {
++    const root = process.env.DSH_PROFILE_DIR;
++    if (!root) return undefined;
++    const path = join(root, 'cache', 'dsh-acp-adapter', digest(id) + '.json');
++    const signature = digest(acpProbeConfigKey(profile));
++    return {
++        load() {
++            try {
++                if (statSync(path).size > 65536) return;
++                const data = JSON.parse(readFileSync(path, 'utf8'));
++                if (data.signature !== signature || !Number.isSafeInteger(data.checkedAt) ||
++                    data.checkedAt <= 0 || data.checkedAt > Date.now() || !Array.isArray(data.windows) ||
++                    (data.provider ?? 'antigravity') !== provider) return;
++                const plan = data.plan ?? null;
++                if (plan !== null && (typeof plan !== 'string' || plan.length > 80)) return;
++                let credits = data.credits ?? null;
++                if (typeof credits === 'object' && credits !== null) {
++                    if (!['unlimited', 'available'].includes(credits.kind)) return;
++                    credits = { kind: credits.kind };
++                } else if (credits !== null && !(typeof credits === 'string' && /^\d{1,20}(?:\.\d{1,12})?$/.test(credits))) return;
++                const windows = [];
++                for (const w of data.windows) {
++                    if (typeof w.key !== 'string' || w.key.length > 80 ||
++                        !(w.bucketName == null || (typeof w.bucketName === 'string' && w.bucketName.length <= 80)) ||
++                        !(w.minutes === null || (Number.isSafeInteger(w.minutes) && w.minutes > 0)) || !Number.isFinite(w.remainingPercent) ||
++                        w.remainingPercent < 0 || w.remainingPercent > 100 ||
++                        !(w.resetsAt === null || (Number.isSafeInteger(w.resetsAt) && Math.abs(w.resetsAt) <= 8.64e15))) return;
++                    const { key, bucketName, minutes, remainingPercent, resetsAt } = w;
++                    windows.push({ key, bucketName, minutes, remainingPercent, resetsAt });
++                }
++                if (plan === null && credits === null && !windows.length) return;
++                return { status: 'ready', provider, plan, credits, checkedAt: data.checkedAt, windows };
++            } catch { /* Missing or unreadable cache starts a fresh query. */ }
++        },
++        save({ checkedAt, plan, credits, windows }) {
++            const temporary = path + '.' + randomUUID();
++            try {
++                mkdirSync(dirname(path), { recursive: true });
++                writeFileSync(temporary, JSON.stringify({ signature, provider, checkedAt, plan, credits, windows }), { mode: 0o600 });
++                renameSync(temporary, path);
++            } catch {
++                try { rmSync(temporary, { force: true }); } catch {}
++            }
++        },
++        clear() {
++            try { rmSync(path, { force: true }); } catch {}
++        },
++    };
++}
+diff --git a/lib/remote/account/cli.js b/lib/remote/account/cli.js
+--- a/lib/remote/account/cli.js
++++ b/lib/remote/account/cli.js
+@@ -1,6 +1,6 @@
+ import { tmpdir } from 'node:os';
+ import { stopSubprocess } from "../../runtime/process/cleanup.js";
+-import { codexFields, devinPlan, record } from "./fields.js";
++import { agyUsageFields, codexFields, devinPlan, record } from "./fields.js";
+ const MAX_OUTPUT_BYTES = 512 * 1024;
+ async function* lines(stream) {
+     stream.setEncoding('utf8');
+@@ -48,7 +48,12 @@
+ }
+ /** Use the configured ACP wrapper's official CLI forwarding command, including its bundled Codex. */
+ export async function readAccountCli(seam, profile, provider, signal) {
+-    const args = provider === 'codex' ? ['cli', 'app-server'] : ['auth', 'status', '--process-model', 'in-process'];
++    const commands = {
++        antigravity: ['usage', '--json'],
++        codex: ['cli', 'app-server'],
++        devin: ['auth', 'status', '--process-model', 'in-process'],
++    };
++    const args = commands[provider];
+     const handle = seam.spawn({ argv: [profile.command, ...args], env: profile.env, cwd: tmpdir(), graceMs: 300, signal });
+     const done = handle.done.catch(() => null);
+     const { stdin, stdout } = handle;
+@@ -72,7 +77,9 @@
+         for await (const line of lines(stdout))
+             output += line + '\n';
+         if ((await Promise.race([done, stopped.promise]))?.exitCode !== 0)
+-            throw new Error('Devin account unavailable');
++            throw new Error('Account command unavailable');
++        if (provider === 'antigravity')
++            return agyUsageFields(JSON.parse(output));
+         return devinPlan(output);
+     }
+     finally {
+diff --git a/lib/remote/account/fields.js b/lib/remote/account/fields.js
+--- a/lib/remote/account/fields.js
++++ b/lib/remote/account/fields.js
+@@ -95,6 +95,30 @@
+     }
+     return { plan: label(snapshot.plan_tier), credits: null, windows };
+ }
++export function agyUsageFields(payload) {
++    const windows = [];
++    const command = record(payload?.command);
++    const groups = record(command.data).groups;
++    if (payload?.status === 'SUCCESS' && command.name === 'usage' && Array.isArray(groups)) {
++        for (const group of groups) {
++            if (!Array.isArray(group?.buckets)) continue;
++            for (const bucket of group.buckets) {
++                if (!percent(bucket?.remaining_fraction, 1)) continue;
++                const reset = typeof bucket.reset_time === 'string' ? Date.parse(bucket.reset_time) : NaN;
++                windows.push({
++                    key: 'quota:' + (windows.length + 1),
++                    bucketName: label(group.name) ?? label(bucket.name) ?? label(bucket.id),
++                    minutes: bucket.window === 'weekly' ? 10080 : bucket.window === 'daily' ? 1440 : null,
++                    remainingPercent: Math.round(bucket.remaining_fraction * 10000) / 100,
++                    resetsAt: Number.isFinite(reset) ? reset : null,
++                });
++                if (windows.length === 32) break;
++            }
++            if (windows.length === 32) break;
++        }
++    }
++    return { plan: null, credits: null, windows };
++}
+ export function hasAccountFields(fields) {
+     return fields.plan !== null || fields.credits !== null || fields.windows.length > 0;
+ }
+diff --git a/lib/remote/account/service.js b/lib/remote/account/service.js
+--- a/lib/remote/account/service.js
++++ b/lib/remote/account/service.js
+@@ -2,10 +2,12 @@
+ import { acpProbeConfigKey, acpRouteId } from "../../contract/agent-config.js";
+ import { readAccountCli } from "./cli.js";
+ import { readAntigravityAccount } from "./antigravity.js";
++import { quotaCache } from "./cache.js";
+ import { hasAccountFields } from "./fields.js";
++const REFRESH_INTERVAL_MS = 60_000;
+ const EMPTY = { checkedAt: null, plan: null, credits: null, windows: [] };
+ const UNSUPPORTED = { ...EMPTY, provider: null, status: 'unsupported' };
+-/** One Host owner; account evidence stays in memory and is invalidated with its profile. */
++/** Keep account reads scoped to the current local provider and launch configuration. */
+ export class AccountUsageService {
+     subprocess;
+     profiles;
+@@ -28,6 +30,7 @@
+             const config = profiles.get(other);
+             if (!config || key(other, config) !== entry.key) {
+                 entry.stop.abort();
++                entry.cache?.clear();
+                 this.entries.delete(other);
+             }
+         }
+@@ -40,29 +43,35 @@
+         if (!this.subprocess.ok || this.subprocess.seam.localExecution !== true)
+             return { ...UNSUPPORTED, provider };
+         const seam = this.subprocess.seam;
+-        if (provider === 'antigravity' && (this.platform !== 'darwin' || !seam.spawnTerminal))
++        if (provider === 'antigravity' && this.platform !== 'win32' && (this.platform !== 'darwin' || !seam.spawnTerminal))
+             return { ...UNSUPPORTED, provider };
+         let entry = this.entries.get(id);
+         if (!entry) {
+-            entry = { key: key(id, profile), stop: new AbortController() };
++            const cache = quotaCache(id, profile, provider);
++            entry = { key: key(id, profile), stop: new AbortController(), cache, value: cache?.load() };
+             this.entries.set(id, entry);
+         }
++        const snapshot = entry.value ?? { ...EMPTY, status: 'available', provider };
++        const age = Date.now() - (entry.attemptedAt ?? snapshot.checkedAt ?? 0);
++        const refreshAfterMs = Math.min(REFRESH_INTERVAL_MS, Math.max(0, REFRESH_INTERVAL_MS - age));
++        // false reads the last snapshot; omitted refresh checks its age; true forces a query.
++        if (refresh === false || (refresh === undefined && refreshAfterMs > 0))
++            return { ...snapshot, refreshAfterMs };
+         if (entry.pending)
+             return await entry.pending;
+-        if (!refresh) {
+-            if (entry.value && Date.now() - (entry.value.checkedAt ?? 0) < 60_000)
+-                return entry.value;
+-            if (provider === 'antigravity')
+-                return entry.value ?? { ...EMPTY, status: 'available', provider };
+-        }
+         const settled = entry;
+         const operation = this.query(profile, provider, entry.stop.signal)
+             .then((value) => {
+             const current = this.profiles().get(id);
+             if (settled.stop.signal.aborted || !current || key(id, current, this.generations?.()) !== settled.key)
+                 return UNSUPPORTED;
++            settled.attemptedAt = Date.now();
++            if (value.status === 'ready') settled.cache?.save(value);
++            if (value.status === 'signin-required') settled.cache?.clear();
++            if (value.status === 'unavailable' && settled.value && hasAccountFields(settled.value))
++                value = { ...settled.value, status: 'unavailable' };
+             settled.value = value;
+-            return value;
++            return { ...value, refreshAfterMs: REFRESH_INTERVAL_MS };
+         })
+             .finally(() => {
+             this.inFlight.delete(operation);
+@@ -85,7 +94,7 @@
+             return UNSUPPORTED;
+         const signal = AbortSignal.any([lifetime, AbortSignal.timeout(provider === 'antigravity' ? 25_000 : 10_000)]);
+         try {
+-            const fields = provider === 'antigravity'
++            const fields = provider === 'antigravity' && this.platform === 'darwin'
+                 ? await readAntigravityAccount(this.subprocess.seam, profile, signal)
+                 : await readAccountCli(this.subprocess.seam, profile, provider, signal);
+             lifetime.throwIfAborted();
+@@ -100,4 +109,4 @@
+         return { ...EMPTY, provider, status: 'unavailable', checkedAt: Date.now() };
+     }
+ }
+-//# sourceMappingURL=service.js.map
+\ No newline at end of file
++//# sourceMappingURL=service.js.map
+diff --git a/lib/remote/service.js b/lib/remote/service.js
+--- a/lib/remote/service.js
++++ b/lib/remote/service.js
+@@ -452,7 +452,7 @@
+             requireSettingsAccess();
+             if (!ACP_AGENT_ID_PATTERN.test(agentId))
+                 throw badRequest('Invalid ACP Agent ID');
+-            const result = await this.accounts.read(agentId, refresh === true);
++            const result = await this.accounts.read(agentId, refresh);
+             requireSettingsAccess();
+             return result;
+         }
+diff --git a/lib/typert.host.js b/lib/typert.host.js
+--- a/lib/typert.host.js
++++ b/lib/typert.host.js
+@@ -11,6 +11,7 @@
+ const _zaimokuza_dsh_acp_adapter_dshAcp_accountUsage_result$schema = () => (_zaimokuza_dsh_acp_adapter_dshAcp_accountUsage_result$schema$value ??= z.object({
+   'status': z.union([z.literal("ready"), z.literal("available"), z.literal("unavailable"), z.literal("unsupported"), z.literal("signin-required")]).readonly(),
+   'provider': z.union([z.literal(null), z.literal("codex"), z.literal("devin"), z.literal("antigravity")]).readonly(),
++  'refreshAfterMs': z.number().optional(),
+   'checkedAt': z.union([z.literal(null), z.number()]).readonly(),
+   'plan': z.union([z.literal(null), z.string()]).readonly(),
+   'credits': z.union([z.literal(null), z.string(), z.object({
+@@ -1280,7 +1281,7 @@
+         mode: 'strict',
+         typeSymbol: '@zaimokuza/dsh-acp-adapter/client#AcpAccountUsageView',
+         create: _zaimokuza_dsh_acp_adapter_dshAcp_accountUsage_result$schema,
+-        jsonSchema: {"type":"object","properties":{"status":{"type":"string","enum":["ready","available","unavailable","unsupported","signin-required"]},"provider":{"oneOf":[{"type":"null","const":null},{"type":"string","enum":["codex","devin","antigravity"]}]},"checkedAt":{"oneOf":[{"type":"null","const":null},{"type":"number"}]},"plan":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"credits":{"oneOf":[{"type":"null","const":null},{"type":"string"},{"type":"object","properties":{"kind":{"type":"string","enum":["available","unlimited"]}},"required":["kind"],"additionalProperties":true}],"description":"A decimal balance in provider units, or the explicit access reported in place of a balance."},"windows":{"type":"array","items":{"type":"object","properties":{"key":{"type":"string"},"bucketName":{"oneOf":[{"type":"null","const":null},{"type":"string"}],"description":"Public metered quota name, when Codex reports a named or additional bucket."},"minutes":{"oneOf":[{"type":"null","const":null},{"type":"number"}]},"remainingPercent":{"type":"number"},"resetsAt":{"oneOf":[{"type":"null","const":null},{"type":"number"}],"description":"Unix milliseconds."}},"required":["key","minutes","remainingPercent","resetsAt"],"additionalProperties":true}}},"required":["status","provider","checkedAt","plan","credits","windows"],"additionalProperties":true},
++        jsonSchema: {"type":"object","properties":{"status":{"type":"string","enum":["ready","available","unavailable","unsupported","signin-required"]},"refreshAfterMs":{"type":"number"},"provider":{"oneOf":[{"type":"null","const":null},{"type":"string","enum":["codex","devin","antigravity"]}]},"checkedAt":{"oneOf":[{"type":"null","const":null},{"type":"number"}]},"plan":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"credits":{"oneOf":[{"type":"null","const":null},{"type":"string"},{"type":"object","properties":{"kind":{"type":"string","enum":["available","unlimited"]}},"required":["kind"],"additionalProperties":true}],"description":"A decimal balance in provider units, or the explicit access reported in place of a balance."},"windows":{"type":"array","items":{"type":"object","properties":{"key":{"type":"string"},"bucketName":{"oneOf":[{"type":"null","const":null},{"type":"string"}],"description":"Public metered quota name, when Codex reports a named or additional bucket."},"minutes":{"oneOf":[{"type":"null","const":null},{"type":"number"}]},"remainingPercent":{"type":"number"},"resetsAt":{"oneOf":[{"type":"null","const":null},{"type":"number"}],"description":"Unix milliseconds."}},"required":["key","minutes","remainingPercent","resetsAt"],"additionalProperties":true}}},"required":["status","provider","checkedAt","plan","credits","windows"],"additionalProperties":true},
+       },
+       sourceLocation: {"file":"packages/dsh-acp-adapter/src/remote/service.ts","line":707,"column":9},
+     },
+diff --git a/lib/typert.remote-client.js b/lib/typert.remote-client.js
+--- a/lib/typert.remote-client.js
++++ b/lib/typert.remote-client.js
+@@ -11,6 +11,7 @@
+ const _zaimokuza_dsh_acp_adapter_dshAcp_accountUsage_result$schema = () => (_zaimokuza_dsh_acp_adapter_dshAcp_accountUsage_result$schema$value ??= z.object({
+   'status': z.union([z.literal("ready"), z.literal("available"), z.literal("unavailable"), z.literal("unsupported"), z.literal("signin-required")]).readonly(),
+   'provider': z.union([z.literal(null), z.literal("codex"), z.literal("devin"), z.literal("antigravity")]).readonly(),
++  'refreshAfterMs': z.number().optional(),
+   'checkedAt': z.union([z.literal(null), z.number()]).readonly(),
+   'plan': z.union([z.literal(null), z.string()]).readonly(),
+   'credits': z.union([z.literal(null), z.string(), z.object({
+@@ -1280,7 +1281,7 @@
+         mode: 'strict',
+         typeSymbol: '@zaimokuza/dsh-acp-adapter/client#AcpAccountUsageView',
+         create: _zaimokuza_dsh_acp_adapter_dshAcp_accountUsage_result$schema,
+-        jsonSchema: {"type":"object","properties":{"status":{"type":"string","enum":["ready","available","unavailable","unsupported","signin-required"]},"provider":{"oneOf":[{"type":"null","const":null},{"type":"string","enum":["codex","devin","antigravity"]}]},"checkedAt":{"oneOf":[{"type":"null","const":null},{"type":"number"}]},"plan":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"credits":{"oneOf":[{"type":"null","const":null},{"type":"string"},{"type":"object","properties":{"kind":{"type":"string","enum":["available","unlimited"]}},"required":["kind"],"additionalProperties":true}],"description":"A decimal balance in provider units, or the explicit access reported in place of a balance."},"windows":{"type":"array","items":{"type":"object","properties":{"key":{"type":"string"},"bucketName":{"oneOf":[{"type":"null","const":null},{"type":"string"}],"description":"Public metered quota name, when Codex reports a named or additional bucket."},"minutes":{"oneOf":[{"type":"null","const":null},{"type":"number"}]},"remainingPercent":{"type":"number"},"resetsAt":{"oneOf":[{"type":"null","const":null},{"type":"number"}],"description":"Unix milliseconds."}},"required":["key","minutes","remainingPercent","resetsAt"],"additionalProperties":true}}},"required":["status","provider","checkedAt","plan","credits","windows"],"additionalProperties":true},
++        jsonSchema: {"type":"object","properties":{"status":{"type":"string","enum":["ready","available","unavailable","unsupported","signin-required"]},"refreshAfterMs":{"type":"number"},"provider":{"oneOf":[{"type":"null","const":null},{"type":"string","enum":["codex","devin","antigravity"]}]},"checkedAt":{"oneOf":[{"type":"null","const":null},{"type":"number"}]},"plan":{"oneOf":[{"type":"null","const":null},{"type":"string"}]},"credits":{"oneOf":[{"type":"null","const":null},{"type":"string"},{"type":"object","properties":{"kind":{"type":"string","enum":["available","unlimited"]}},"required":["kind"],"additionalProperties":true}],"description":"A decimal balance in provider units, or the explicit access reported in place of a balance."},"windows":{"type":"array","items":{"type":"object","properties":{"key":{"type":"string"},"bucketName":{"oneOf":[{"type":"null","const":null},{"type":"string"}],"description":"Public metered quota name, when Codex reports a named or additional bucket."},"minutes":{"oneOf":[{"type":"null","const":null},{"type":"number"}]},"remainingPercent":{"type":"number"},"resetsAt":{"oneOf":[{"type":"null","const":null},{"type":"number"}],"description":"Unix milliseconds."}},"required":["key","minutes","remainingPercent","resetsAt"],"additionalProperties":true}}},"required":["status","provider","checkedAt","plan","credits","windows"],"additionalProperties":true},
+       },
+       sourceLocation: {"file":"packages/dsh-acp-adapter/src/remote/service.ts","line":707,"column":9},
+     },
+diff --git a/lib/types/client/ui/AccountUsageRow.d.ts b/lib/types/client/ui/AccountUsageRow.d.ts
+--- a/lib/types/client/ui/AccountUsageRow.d.ts
++++ b/lib/types/client/ui/AccountUsageRow.d.ts
+@@ -13,7 +13,7 @@
+ };
+ export declare function AccountUsageRow({ id, read, links, expanded, t, }: {
+     id: string;
+-    read?: ((id: string, refresh: boolean) => Promise<AcpAccountUsageView>) | undefined;
++    read?: ((id: string, refresh?: boolean) => Promise<AcpAccountUsageView>) | undefined;
+     links?: ReturnType<typeof accountUsageLinks>;
+     expanded?: boolean;
+     t: AcpTranslate;
+diff --git a/lib/types/client/ui/AcpSection.d.ts b/lib/types/client/ui/AcpSection.d.ts
+--- a/lib/types/client/ui/AcpSection.d.ts
++++ b/lib/types/client/ui/AcpSection.d.ts
+@@ -10,7 +10,7 @@
+ export type UsePanelStore = <S>(selector: (snapshot: AcpPanelSnapshot) => S, equal?: (a: S, b: S) => boolean) => S;
+ /** The controller wire handed to the section (bound in apply; plain callbacks). */
+ export interface AcpSectionWire {
+-    accountUsage(id: string, refresh: boolean): Promise<AcpAccountUsageView>;
++    accountUsage(id: string, refresh?: boolean): Promise<AcpAccountUsageView>;
+     /** Passing true probes the configured Agents. The default reads their saved health. */
+     refreshHealth(recheck?: boolean): void;
+     refreshAgentHealth(agentId: string): void;
+diff --git a/lib/types/contract/remote.d.ts b/lib/types/contract/remote.d.ts
+--- a/lib/types/contract/remote.d.ts
++++ b/lib/types/contract/remote.d.ts
+@@ -25,6 +25,7 @@
+     readonly resetsAt: number | null;
+ }
+ export interface AcpAccountUsageView {
++    readonly refreshAfterMs?: number;
+     readonly status: 'ready' | 'available' | 'unavailable' | 'unsupported' | 'signin-required';
+     readonly provider: AcpAccountProvider | null;
+     readonly checkedAt: number | null;
+diff --git a/lib/types/remote/account/cli.d.ts b/lib/types/remote/account/cli.d.ts
+--- a/lib/types/remote/account/cli.d.ts
++++ b/lib/types/remote/account/cli.d.ts
+@@ -2,5 +2,5 @@
+ import type { SubprocessSeam } from '../../runtime/process/subprocess.ts';
+ import { type AccountFields } from './fields.ts';
+ /** Use the configured ACP wrapper's official CLI forwarding command, including its bundled Codex. */
+-export declare function readAccountCli(seam: SubprocessSeam, profile: AcpAgentConfig, provider: 'codex' | 'devin', signal: AbortSignal): Promise<AccountFields>;
++export declare function readAccountCli(seam: SubprocessSeam, profile: AcpAgentConfig, provider: 'codex' | 'devin' | 'antigravity', signal: AbortSignal): Promise<AccountFields>;
+ //# sourceMappingURL=cli.d.ts.map
+\ No newline at end of file
+diff --git a/lib/types/remote/account/fields.d.ts b/lib/types/remote/account/fields.d.ts
+--- a/lib/types/remote/account/fields.d.ts
++++ b/lib/types/remote/account/fields.d.ts
+@@ -6,5 +6,6 @@
+ export declare function devinPlan(output: string): AccountFields;
+ export declare function codexFields(accountResult: unknown, limitsResult: unknown): AccountFields;
+ export declare function agyFields(payload: unknown): AccountFields;
++export declare function agyUsageFields(payload: unknown): AccountFields;
+ export declare function hasAccountFields(fields: AccountFields): boolean;
+ //# sourceMappingURL=fields.d.ts.map
+\ No newline at end of file
+diff --git a/lib/types/remote/account/service.d.ts b/lib/types/remote/account/service.d.ts
+--- a/lib/types/remote/account/service.d.ts
++++ b/lib/types/remote/account/service.d.ts
+@@ -1,7 +1,7 @@
+ import { type AcpAccountUsageView } from '../../contract/account-usage.ts';
+ import { type AcpAgentConfig } from '../../contract/agent-config.ts';
+ import type { SubprocessSeamResolution } from '../../runtime/process/subprocess.ts';
+-/** One Host owner; account evidence stays in memory and is invalidated with its profile. */
++/** Shared refresh policy and configuration-scoped account snapshot cache. */
+ export declare class AccountUsageService {
+     private readonly subprocess;
+     private readonly profiles;
+@@ -11,7 +11,7 @@
+     private closed;
+     private readonly inFlight;
+     constructor(subprocess: SubprocessSeamResolution, profiles: () => ReadonlyMap<string, AcpAgentConfig>, platform?: string, generations?: (() => Readonly<Record<string, string>>) | undefined);
+-    read(id: string, refresh: boolean): Promise<AcpAccountUsageView>;
++    read(id: string, refresh?: boolean): Promise<AcpAccountUsageView>;
+     close(): Promise<void>;
+     private query;
+ }
+diff --git a/package.json b/package.json
+--- a/package.json
++++ b/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "@zaimokuza/dsh-acp-adapter",
+-  "version": "0.2.2-rc.5.7",
++  "version": "0.2.2-rc.5.7.quota.3",
+   "description": "Use AI agents from the DSH session UI.",
+   "icon": "./icon.svg",
+   "keywords": [
